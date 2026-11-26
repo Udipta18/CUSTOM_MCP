@@ -1,0 +1,25 @@
+{
+  "inputs": [
+    {
+      "type": "promptString",
+      "id": "bitbucket-pat",
+      "description": "Bitbucket Personal Access Token for https://<your-bitbucket-server> (Manage account > HTTP access tokens, Project read + Repository read)",
+      "password": true
+    }
+  ],
+  "servers": {
+    "bitbucket-server": {
+      "command": "uv",
+      "args": [
+        "--directory",
+        "${workspaceFolder}",
+        "run",
+        "src/main.py"
+      ],
+      "env": {
+        "BITBUCKET_URL": "https://<your-bitbucket-server>",
+        "BITBUCKET_PAT": "${input:bitbucket-pat}"
+      }
+    }
+  }
+}

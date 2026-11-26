@@ -1,0 +1,6 @@
+# For setups without uv:  python -m venv .venv  &&  .venv/bin/pip install -r requirements.txt
+# Same runtime dependencies as pyproject.toml. Then run:  .venv/bin/python src/main.py
+mcp[cli]>=2.3,<3
+httpx2>=2.10
+truststore>=0.9
+keyring>=24

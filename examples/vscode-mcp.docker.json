@@ -1,0 +1,26 @@
+{
+  "inputs": [
+    {
+      "type": "promptString",
+      "id": "bitbucket-pat",
+      "description": "Bitbucket Personal Access Token for https://<your-bitbucket-server> (Manage account > HTTP access tokens, Project read + Repository read)",
+      "password": true
+    }
+  ],
+  "servers": {
+    "bitbucket-server": {
+      "type": "stdio",
+      "command": "docker",
+      "args": [
+        "run", "-i", "--rm",
+        "-e", "BITBUCKET_PAT",
+        "-e", "BITBUCKET_URL",
+        "bitbucket-server-mcp:latest"
+      ],
+      "env": {
+        "BITBUCKET_PAT": "${input:bitbucket-pat}",
+        "BITBUCKET_URL": "https://<your-bitbucket-server>"
+      }
+    }
+  }
+}

@@ -1,0 +1,18 @@
+# Local environments and caches - recreated on each machine
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+
+# Secrets / machine-specific
+.env
+certs/*.crt
+certs/*.pem
+.vscode/settings.json
+
+# OS / misc
+.DS_Store
+*.zip
