@@ -32,7 +32,6 @@ What it adds on top of the tutorial:
 | `bitbucket_get_pull_request_diff` | Unified diff of a PR (or one file in it). |
 | `bitbucket_find_commits_for_jira_issue` | Commits that reference a Jira key (e.g. `ABC-123`) via the Jira app link. |
 
-Also `bitbucket_login` / `bitbucket_logout`, used only by the browser-login fallback (see the end).
 Nothing in this server can write to Bitbucket.
 
 ## Project layout
@@ -44,9 +43,9 @@ bitbucket-server-mcp/
 │  └─ bitbucket_server_mcp/
 │     ├─ server.py                 # MCPServer + all @mcp.tool() definitions
 │     ├─ client.py                 # httpx2 client for /rest/api/1.0 (paging, errors)
-│     └─ auth.py                   # where the PAT comes from (+ browser-login fallback)
+│     └─ auth.py                   # reads the PAT from BITBUCKET_PAT
 ├─ tests/                          # pytest + end-to-end MCP test over stdio
-├─ examples/                       # mcp.json for other projects, Docker, Claude Code
+├─ examples/                       # mcp.json for other projects (Python venv, uv, Docker)
 ├─ .vscode/mcp.json                # runs the server from this folder (for trying it out)
 ├─ Dockerfile
 ├─ pyproject.toml, uv.lock, .python-version
@@ -161,9 +160,6 @@ block, but the server line is:
 | `BITBUCKET_CA_BUNDLE` | (system store) | Path to a `.pem` if TLS fails behind an inspecting proxy. |
 | `BITBUCKET_TIMEOUT` | `30` | Seconds per request. |
 | `BITBUCKET_MAX_FILE_CHARS` | `200000` | Cap on characters returned by `bitbucket_read_file`. |
-| `BITBUCKET_LOGIN_PAGE` | `true` (`false` in Docker) | Browser-login fallback when no PAT is given (see below). |
-| `BITBUCKET_PROMPT_ON_START` | `true` | Fallback only: open the login page as soon as the server starts. |
-| `BITBUCKET_LOGIN_WAIT_SECONDS` | `180` | Fallback only: how long a tool call waits for the login page. |
 
 ## How this differs from the tutorial code
 
@@ -186,13 +182,6 @@ block, but the server line is:
 | `bitbucket_search_code` → Not found | Code search is disabled on the Bitbucket instance. |
 | `find_commits_for_jira_issue` → Not found | No Bitbucket↔Jira application link on the instance. |
 | Server fails to start from VS Code | Run `uv --directory C:/tools/bitbucket-server-mcp run src/main.py` in a terminal to see the error (Ctrl+C to stop). |
-
-## Other clients (Claude Desktop / Claude Code)
-
-They have no password-prompt feature in their config. If no PAT reaches the server, it opens its own small
-**Connect to Bitbucket** page in the browser (127.0.0.1 only). The token is verified and saved in Windows Credential
-Manager. `bitbucket_login` / `bitbucket_logout` re-enter or forget it. See [`examples/claude-code.md`](examples/claude-code.md).
-This never appears in VS Code when the `inputs` config above is used.
 
 ## Development
 

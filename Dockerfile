@@ -1,4 +1,4 @@
-# Bitbucket Server MCP - stdio server, started by VS Code / Claude with `docker run -i --rm`.
+# Bitbucket Server MCP - stdio server, started by VS Code with `docker run -i --rm`.
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -20,10 +20,6 @@ RUN pip install . \
 
 USER mcp
 
-# In a container there is no browser or credential store: the PAT must come from the
-# MCP client (VS Code's `bitbucket-pat` input -> `docker run -e BITBUCKET_PAT`).
-# BITBUCKET_URL has no default: pass it with `docker run -e BITBUCKET_URL=...`.
-ENV BITBUCKET_LOGIN_PAGE=false \
-    PYTHON_KEYRING_BACKEND=keyring.backends.null.Keyring
-
+# The PAT and URL come from VS Code at run time (`docker run -e BITBUCKET_PAT -e BITBUCKET_URL`);
+# neither is ever stored in the image.
 ENTRYPOINT ["bitbucket-server-mcp"]

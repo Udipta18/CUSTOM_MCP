@@ -1,6 +1,6 @@
 """Read-only MCP server for Bitbucket Server / Data Center.
 
-Run with:  bitbucket-server-mcp            (stdio, for Claude Desktop / Claude Code / VS Code)
+Run with:  bitbucket-server-mcp  or  python src/main.py   (stdio; started by VS Code, directly or via Docker)
 Env vars:  BITBUCKET_PAT or BITBUCKET_TOKEN  (required, never hardcode it)
            BITBUCKET_URL                     (required, e.g. https://bitbucket.your-company.com)
            BITBUCKET_CA_BUNDLE               (optional path to a corporate root CA .pem)
@@ -14,10 +14,9 @@ from datetime import datetime, timezone
 from typing import Any, Literal
 
 from mcp.server import MCPServer
-from mcp.server.mcpserver import Context
 from mcp.types import ToolAnnotations
 
-from .client import API, BitbucketClient, BitbucketError, Settings, current_ctx, path_part, repo_path, seg
+from .client import API, BitbucketClient, BitbucketError, Settings, path_part, repo_path, seg
 
 INSTRUCTIONS = """\
 Read-only access to a self-hosted Bitbucket Server / Data Center instance.
@@ -34,10 +33,9 @@ Typical flow:
 
 Repos are identified by project_key (e.g. "PROJ", or "~username" for personal repos) and repo_slug.
 
-Authentication: if no Personal Access Token is configured, the first tool call opens a secure local
-login page in the user's browser where they paste their PAT (it never passes through the chat).
-Never ask the user to type or paste their token into the chat. To switch account or re-enter an
-expired token use bitbucket_login; bitbucket_logout removes the saved token.
+Authentication: the user's Personal Access Token is configured in VS Code (mcp.json). Never ask the
+user to type or paste their token into the chat. If it is rejected, tell them to re-enter the
+'bitbucket-pat' input in mcp.json and restart the server.
 If a tool reports "BLOCKED", report it and continue with other sources; do not fall back to curl.
 """
 
@@ -58,12 +56,6 @@ def set_client(client: BitbucketClient | None) -> None:
     """Used by tests to inject a client with a mocked transport."""
     global _client
     _client = client
-
-
-def use(ctx: Context | None) -> BitbucketClient:
-    """Client for this tool call; remembers the MCP context so a login prompt can be shown."""
-    current_ctx.set(ctx)
-    return get_client()
 
 
 # --------------------------------------------------------------- formatting
@@ -235,11 +227,10 @@ def _web_browse_url(base: str, project_key: str, repo_slug: str, path: str, ref:
 
 
 @mcp.tool(annotations=READ_ONLY)
-async def bitbucket_check_connection(ctx: Context | None = None) -> dict[str, Any]:
-    """Check that the Bitbucket server is reachable and the token works (prompts for a PAT via a
-    secure browser page if none is set). Returns the server version, the authenticated username
-    and where the token came from."""
-    client = use(ctx)
+async def bitbucket_check_connection() -> dict[str, Any]:
+    """Check that the Bitbucket server is reachable and the token works. Returns the server
+    version and the username the token authenticates as."""
+    client = get_client()
     props = await client.get_json(f"{API}/application-properties")
     page, user = await client.get_with_user(f"{API}/projects", {"limit": 1})
     if not user:
@@ -251,42 +242,14 @@ async def bitbucket_check_connection(ctx: Context | None = None) -> dict[str, An
         "product": props.get("displayName"),
         "version": props.get("version"),
         "authenticated_as": user,
-        "token_source": client.auth.source,
         "can_see_projects": bool(page.get("values")),
     }
 
 
-@mcp.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=True))
-async def bitbucket_login(ctx: Context | None = None) -> dict[str, Any]:
-    """Ask the user for a (new) Bitbucket Personal Access Token via a secure local browser page,
-    e.g. to switch account or replace an expired token. The token never passes through the chat."""
-    client = use(ctx)
-    if client.auth.source == "environment variable":
-        raise BitbucketError(
-            "The PAT is supplied by the MCP client configuration (e.g. VS Code's 'bitbucket-pat' input "
-            "in mcp.json) or the BITBUCKET_PAT environment variable. Change it there and restart the server."
-        )
-    client.auth.forget()
-    await client.auth.ensure_token(ctx)
-    _, user = await client.get_with_user(f"{API}/projects", {"limit": 1})
-    return {"server": client.base_url, "authenticated_as": user, "token_source": client.auth.source}
-
-
-@mcp.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=False))
-async def bitbucket_logout(ctx: Context | None = None) -> dict[str, Any]:
-    """Forget the saved Bitbucket token on this computer (removes it from the OS credential store).
-    The next Bitbucket tool call will ask for a token again."""
-    client = use(ctx)
-    if client.auth.source == "environment variable":
-        return {"logged_out": False, "reason": "Token is set by the BITBUCKET_PAT/BITBUCKET_TOKEN environment variable."}
-    client.auth.forget()
-    return {"logged_out": True, "server": client.base_url}
-
-
 @mcp.tool(annotations=READ_ONLY)
-async def bitbucket_list_projects(name_filter: str | None = None, limit: int = 100, start: int = 0, ctx: Context | None = None) -> dict[str, Any]:
+async def bitbucket_list_projects(name_filter: str | None = None, limit: int = 100, start: int = 0) -> dict[str, Any]:
     """List projects the token can access, optionally filtered by (partial) project name."""
-    res = await use(ctx).paged(f"{API}/projects", {"name": name_filter}, limit=limit, start=start)
+    res = await get_client().paged(f"{API}/projects", {"name": name_filter}, limit=limit, start=start)
     return {**res, "values": [fmt_project(p) for p in res["values"]]}
 
 
@@ -298,12 +261,11 @@ async def bitbucket_search_repositories(
     include_archived: bool = True,
     limit: int = 50,
     start: int = 0,
-    ctx: Context | None = None,
 ) -> dict[str, Any]:
     """Find repositories across all accessible projects by (partial, case-insensitive) repo name.
     Narrow by project_key (exact, e.g. "PROJ") or project_name (partial). With no arguments,
     lists every accessible repository (paged)."""
-    client = use(ctx)
+    client = get_client()
     if project_key:
         res = await client.paged(
             f"{API}/projects/{seg(project_key)}/repos", limit=10_000 if name else limit, start=start
@@ -328,9 +290,9 @@ async def bitbucket_search_repositories(
 
 
 @mcp.tool(annotations=READ_ONLY)
-async def bitbucket_get_repository(project_key: str, repo_slug: str, ctx: Context | None = None) -> dict[str, Any]:
+async def bitbucket_get_repository(project_key: str, repo_slug: str) -> dict[str, Any]:
     """Get repository details, including its default branch."""
-    client = use(ctx)
+    client = get_client()
     base = repo_path(project_key, repo_slug)
     repo = fmt_repo(await client.get_json(base))
     default_branch = None
@@ -347,11 +309,10 @@ async def bitbucket_get_repository(project_key: str, repo_slug: str, ctx: Contex
 @mcp.tool(annotations=READ_ONLY)
 async def bitbucket_list_directory(
     project_key: str, repo_slug: str, path: str = "", ref: str | None = None, limit: int = 500,
-    ctx: Context | None = None,
 ) -> dict[str, Any]:
     """List the immediate children (files and folders) of a directory. ref may be a branch,
     tag or commit id; defaults to the default branch."""
-    client = use(ctx)
+    client = get_client()
     url = f"{repo_path(project_key, repo_slug)}/browse/{path_part(path)}" if path.strip("/") else f"{repo_path(project_key, repo_slug)}/browse"
     data = await client.get_json(url, {"at": ref, "limit": min(limit, 1000)})
     if "children" not in data:
@@ -382,11 +343,10 @@ async def bitbucket_read_file(
     ref: str | None = None,
     start_line: int = 1,
     max_lines: int = 2000,
-    ctx: Context | None = None,
 ) -> dict[str, Any]:
     """Read a text file from a repository. ref may be a branch, tag or commit id (default branch
     if omitted). Use start_line/max_lines to page through large files."""
-    client = use(ctx)
+    client = get_client()
     url = f"{repo_path(project_key, repo_slug)}/browse/{path_part(path)}"
     lines: list[str] = []
     start = max(0, start_line - 1)
@@ -422,23 +382,21 @@ async def bitbucket_read_file(
 @mcp.tool(annotations=READ_ONLY)
 async def bitbucket_list_files(
     project_key: str, repo_slug: str, path: str = "", ref: str | None = None, limit: int = 1000,
-    ctx: Context | None = None,
 ) -> dict[str, Any]:
     """Recursively list file paths in a repository (or under a sub-path). Good for getting an
     overview of a repo's layout or finding files by name."""
     base = f"{repo_path(project_key, repo_slug)}/files"
     url = f"{base}/{path_part(path)}" if path.strip("/") else base
-    res = await use(ctx).paged(url, {"at": ref}, limit=limit, page_size=1000)
+    res = await get_client().paged(url, {"at": ref}, limit=limit, page_size=1000)
     return res
 
 
 @mcp.tool(annotations=READ_ONLY)
 async def bitbucket_list_branches(
     project_key: str, repo_slug: str, filter_text: str | None = None, limit: int = 50,
-    ctx: Context | None = None,
 ) -> dict[str, Any]:
     """List branches (most recently modified first), with the latest commit author/date/message."""
-    res = await use(ctx).paged(
+    res = await get_client().paged(
         f"{repo_path(project_key, repo_slug)}/branches",
         {"filterText": filter_text, "details": True, "orderBy": "MODIFICATION"},
         limit=limit,
@@ -449,10 +407,9 @@ async def bitbucket_list_branches(
 @mcp.tool(annotations=READ_ONLY)
 async def bitbucket_list_tags(
     project_key: str, repo_slug: str, filter_text: str | None = None, limit: int = 50,
-    ctx: Context | None = None,
 ) -> dict[str, Any]:
     """List tags, newest first."""
-    res = await use(ctx).paged(
+    res = await get_client().paged(
         f"{repo_path(project_key, repo_slug)}/tags",
         {"filterText": filter_text, "orderBy": "MODIFICATION"},
         limit=limit,
@@ -471,12 +428,11 @@ async def bitbucket_list_commits(
     path: str | None = None,
     since: str | None = None,
     limit: int = 25,
-    ctx: Context | None = None,
 ) -> dict[str, Any]:
     """List commits, newest first. ref = branch/tag/commit to start from (default branch if
     omitted); path = only commits touching this file/folder; since = exclude commits reachable
     from this ref (e.g. ref="feature/x", since="master" shows what the branch adds)."""
-    res = await use(ctx).paged(
+    res = await get_client().paged(
         f"{repo_path(project_key, repo_slug)}/commits",
         {"until": ref, "path": path, "since": since},
         limit=limit,
@@ -486,9 +442,9 @@ async def bitbucket_list_commits(
 
 
 @mcp.tool(annotations=READ_ONLY)
-async def bitbucket_get_commit(project_key: str, repo_slug: str, commit_id: str, max_changes: int = 200, ctx: Context | None = None) -> dict[str, Any]:
+async def bitbucket_get_commit(project_key: str, repo_slug: str, commit_id: str, max_changes: int = 200) -> dict[str, Any]:
     """Get one commit with the list of files it changed."""
-    client = use(ctx)
+    client = get_client()
     base = f"{repo_path(project_key, repo_slug)}/commits/{seg(commit_id)}"
     commit = fmt_commit(await client.get_json(base))
     changes = await client.paged(f"{base}/changes", limit=max_changes)
@@ -507,7 +463,6 @@ async def bitbucket_list_pull_requests(
     target_branch: str | None = None,
     text: str | None = None,
     limit: int = 25,
-    ctx: Context | None = None,
 ) -> dict[str, Any]:
     """List pull requests in a repository. text filters on title/description; target_branch
     filters on the destination branch name (e.g. "master")."""
@@ -515,7 +470,7 @@ async def bitbucket_list_pull_requests(
     if target_branch:
         params["at"] = target_branch if target_branch.startswith("refs/") else f"refs/heads/{target_branch}"
         params["direction"] = "INCOMING"
-    res = await use(ctx).paged(
+    res = await get_client().paged(
         f"{repo_path(project_key, repo_slug)}/pull-requests", params, limit=limit, page_size=100
     )
     return {**res, "values": [fmt_pr(p) for p in res["values"]]}
@@ -526,10 +481,9 @@ async def bitbucket_my_pull_requests(
     role: Literal["AUTHOR", "REVIEWER", "PARTICIPANT", "ANY"] = "ANY",
     state: Literal["OPEN", "MERGED", "DECLINED"] = "OPEN",
     limit: int = 25,
-    ctx: Context | None = None,
 ) -> dict[str, Any]:
     """Pull requests across all repos where the token owner is author/reviewer/participant."""
-    res = await use(ctx).paged(
+    res = await get_client().paged(
         f"{API}/dashboard/pull-requests",
         {"role": None if role == "ANY" else role, "state": state, "order": "NEWEST"},
         limit=limit,
@@ -541,11 +495,10 @@ async def bitbucket_my_pull_requests(
 @mcp.tool(annotations=READ_ONLY)
 async def bitbucket_get_pull_request(
     project_key: str, repo_slug: str, pr_id: int, include_comments: bool = True, max_comments: int = 100,
-    ctx: Context | None = None,
 ) -> dict[str, Any]:
     """Get a pull request with full description, reviewers, changed files and (optionally)
     the comment threads including inline comment locations."""
-    client = use(ctx)
+    client = get_client()
     base = f"{repo_path(project_key, repo_slug)}/pull-requests/{seg(pr_id)}"
     pr = fmt_pr(await client.get_json(base), full=True)
 
@@ -597,12 +550,11 @@ async def bitbucket_get_pull_request_diff(
     path: str | None = None,
     context_lines: int = 3,
     max_chars: int = 60000,
-    ctx: Context | None = None,
 ) -> dict[str, Any]:
     """Get the unified diff of a pull request (optionally for a single file path)."""
     base = f"{repo_path(project_key, repo_slug)}/pull-requests/{seg(pr_id)}/diff"
     url = f"{base}/{path_part(path)}" if path else base
-    data = await use(ctx).get_json(url, {"contextLines": context_lines, "whitespace": "ignore-all"})
+    data = await get_client().get_json(url, {"contextLines": context_lines, "whitespace": "ignore-all"})
     text = diff_to_text(data)
     return {
         "pr_id": pr_id,
@@ -613,7 +565,7 @@ async def bitbucket_get_pull_request_diff(
 
 
 @mcp.tool(annotations=READ_ONLY)
-async def bitbucket_search_code(query: str, limit: int = 25, start: int = 0, ctx: Context | None = None) -> dict[str, Any]:
+async def bitbucket_search_code(query: str, limit: int = 25, start: int = 0) -> dict[str, Any]:
     """Full-text code search across every repository the token can read (requires Bitbucket's
     search index, which is on by default). Supports modifiers such as  project:KEY  repo:slug
     ext:yaml  lang:java  path:src/main  plus AND / OR / NOT and "exact phrases".
@@ -623,7 +575,7 @@ async def bitbucket_search_code(query: str, limit: int = 25, start: int = 0, ctx
         "entities": {"code": {"start": start, "limit": min(limit, 100)}},
         "limits": {"primary": min(limit, 100), "secondary": 0},
     }
-    data = await use(ctx).post_json("/rest/search/latest/search", body)
+    data = await get_client().post_json("/rest/search/latest/search", body)
     code = data.get("code") or {}
     hits = []
     for v in code.get("values", []):
@@ -636,8 +588,8 @@ async def bitbucket_search_code(query: str, limit: int = 25, start: int = 0, ctx
                 "hit_count": v.get("hitCount"),
                 "matches": [
                     {"line": ln.get("line"), "text": _strip_highlight(ln.get("text", ""))}
-                    for ctx in v.get("hitContexts", [])
-                    for ln in ctx
+                    for hit_ctx in v.get("hitContexts", [])
+                    for ln in hit_ctx
                 ][:20],
             }
         )
@@ -651,10 +603,10 @@ async def bitbucket_search_code(query: str, limit: int = 25, start: int = 0, ctx
 
 
 @mcp.tool(annotations=READ_ONLY)
-async def bitbucket_find_commits_for_jira_issue(issue_key: str, limit: int = 50, ctx: Context | None = None) -> dict[str, Any]:
+async def bitbucket_find_commits_for_jira_issue(issue_key: str, limit: int = 50) -> dict[str, Any]:
     """Find commits (across all repos) that reference a Jira issue key such as ABC-123.
     Requires the Bitbucket-Jira application link, which most corporate instances have."""
-    res = await use(ctx).paged(
+    res = await get_client().paged(
         f"/rest/jira/1.0/issues/{seg(issue_key.upper())}/commits", {"maxChanges": 0}, limit=limit, page_size=100
     )
     values = []
@@ -676,13 +628,12 @@ def main() -> None:
 
     for name in ("httpx2", "httpx", "httpcore2", "httpcore"):  # keep stderr quiet (URLs only, never the token)
         logging.getLogger(name).setLevel(logging.WARNING)
-    client = get_client()
-    # "Ask on connect": when the client starts this server and no token is known yet, open the
-    # login page right away. Tool calls also prompt (and wait) if the user ignores it.
-    if not client.settings.base_url:
-        logging.getLogger(__name__).warning("BITBUCKET_URL is not set - every tool will report BLOCKED until it is.")
-    elif client.settings.login_page and client.settings.prompt_on_start and not client.auth.current_token():
-        client.auth.start_login(open_browser=True)
+    settings = get_client().settings
+    log = logging.getLogger(__name__)  # stderr: stdout is the MCP protocol channel
+    if not settings.base_url:
+        log.warning("BITBUCKET_URL is not set - every tool will report BLOCKED until it is.")
+    if not settings.env_token:
+        log.warning("BITBUCKET_PAT is not set - every tool will report BLOCKED until it is.")
     mcp.run(transport="stdio")
 
 

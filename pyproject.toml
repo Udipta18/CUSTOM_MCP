@@ -8,7 +8,6 @@ dependencies = [
     "mcp[cli]>=2.3,<3",
     "httpx2>=2.10",
     "truststore>=0.9",
-    "keyring>=24",
 ]
 
 [project.optional-dependencies]

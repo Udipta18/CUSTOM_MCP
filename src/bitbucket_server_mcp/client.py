@@ -1,37 +1,25 @@
 """Thin async client for the Bitbucket Server / Data Center REST API (1.0).
 
-Authentication is a Personal Access Token sent as ``Authorization: Bearer``. The token comes
-from the AuthManager (env var, OS credential store, or the interactive login page) and is
-never logged or included in error messages.
+Authentication is the Personal Access Token from BITBUCKET_PAT (see auth.py), sent as
+``Authorization: Bearer``. It is never logged or included in error messages.
 """
 
 from __future__ import annotations
 
-import contextvars
 import os
 import ssl
-import sys
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote
 
 import httpx2
 
-from .auth import AuthManager, BitbucketError, make_validator
+from .auth import UNAUTHORIZED_MESSAGE, BitbucketError, require_token, token_from_env
 
-__all__ = ["BitbucketClient", "BitbucketError", "Settings", "API", "current_ctx"]
+__all__ = ["BitbucketClient", "BitbucketError", "Settings", "API"]
 
 DEFAULT_BASE_URL = ""  # no default: set BITBUCKET_URL, e.g. https://bitbucket.your-company.com
-TOKEN_ENV_VARS = ("BITBUCKET_PAT", "BITBUCKET_TOKEN")
 API = "/rest/api/1.0"
-
-# The MCP request context of the tool call currently running; used to prompt for login.
-current_ctx: contextvars.ContextVar[Any] = contextvars.ContextVar("current_ctx", default=None)
-
-
-def _env_flag(name: str, default: bool) -> bool:
-    value = os.environ.get(name)
-    return default if value is None else value.strip().lower() in ("1", "true", "yes", "on")
 
 
 @dataclass(frozen=True)
@@ -41,46 +29,16 @@ class Settings:
     ca_bundle: str | None
     timeout: float
     max_file_chars: int
-    prompt_on_start: bool = True
-    login_wait_seconds: float = 180
-    login_page: bool = True
 
     @classmethod
     def from_env(cls) -> "Settings":
-        token = None
-        for name in TOKEN_ENV_VARS:
-            value = os.environ.get(name, "").strip() or _windows_user_env(name)
-            if value:
-                token = value
-                break
         return cls(
             base_url=os.environ.get("BITBUCKET_URL", DEFAULT_BASE_URL).strip().rstrip("/"),
-            env_token=token,
+            env_token=token_from_env(),
             ca_bundle=os.environ.get("BITBUCKET_CA_BUNDLE", "").strip() or None,
             timeout=float(os.environ.get("BITBUCKET_TIMEOUT", "30")),
             max_file_chars=int(os.environ.get("BITBUCKET_MAX_FILE_CHARS", "200000")),
-            prompt_on_start=_env_flag("BITBUCKET_PROMPT_ON_START", True),
-            login_wait_seconds=float(os.environ.get("BITBUCKET_LOGIN_WAIT_SECONDS", "180")),
-            login_page=_env_flag("BITBUCKET_LOGIN_PAGE", True),
         )
-
-
-def _windows_user_env(name: str) -> str:
-    """Read a persistent *user* environment variable (set with `setx`) on Windows.
-
-    Some MCP clients (e.g. Claude Desktop) start servers with only a minimal whitelist of
-    environment variables, so a token set in the user profile never reaches the process.
-    """
-    if sys.platform != "win32":
-        return ""
-    try:
-        import winreg
-
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as key:
-            value, _ = winreg.QueryValueEx(key, name)
-            return str(value).strip()
-    except OSError:
-        return ""
 
 
 def seg(value: str | int) -> str:
@@ -110,22 +68,11 @@ def ssl_context(ca_bundle: str | None) -> ssl.SSLContext:
 
 
 class BitbucketClient:
-    def __init__(
-        self,
-        settings: Settings,
-        auth: AuthManager | None = None,
-        transport: httpx2.AsyncBaseTransport | None = None,
-    ):
+    def __init__(self, settings: Settings, transport: httpx2.AsyncBaseTransport | None = None):
+        """transport is only passed by tests (a mocked Bitbucket); normally the real network is used."""
         self.settings = settings
         self.base_url = settings.base_url
         verify: Any = ssl_context(settings.ca_bundle) if transport is None else True
-        self.auth = auth or AuthManager(
-            settings.base_url,
-            settings.env_token,
-            make_validator(settings.base_url, verify, settings.timeout),
-            wait_seconds=settings.login_wait_seconds,
-            login_page=settings.login_page,
-        )
         self._http = httpx2.AsyncClient(
             base_url=settings.base_url,
             headers={"Accept": "application/json", "User-Agent": "bitbucket-server-mcp/0.3"},
@@ -155,23 +102,10 @@ class BitbucketClient:
             raise BitbucketError(f"HTTP error talking to {self.base_url}: {exc}") from None
 
     async def _request(self, method: str, path: str, **kwargs: Any) -> httpx2.Response:
-        ctx = current_ctx.get()
-        token = await self.auth.ensure_token(ctx)
+        token = require_token(self.base_url, self.settings.env_token)
         resp = await self._send(method, path, token, **kwargs)
-
         if resp.status_code == 401:
-            if self.auth.source == "environment variable":
-                raise BitbucketError(
-                    "Unauthorized - Bitbucket rejected the PAT (expired, revoked or mistyped). "
-                    "In VS Code: open mcp.json, re-enter the 'bitbucket-pat' input (or rename its id to "
-                    "force a new prompt), then restart the bitbucket-server MCP server. Otherwise update "
-                    "the BITBUCKET_PAT / BITBUCKET_TOKEN environment variable."
-                )
-            # Stored/session token expired or was revoked: forget it and ask again once.
-            self.auth.forget()
-            token = await self.auth.ensure_token(ctx)
-            resp = await self._send(method, path, token, **kwargs)
-
+            raise BitbucketError(UNAUTHORIZED_MESSAGE)
         if resp.is_success:
             return resp
         raise BitbucketError(self._describe_error(resp))

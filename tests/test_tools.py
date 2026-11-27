@@ -49,32 +49,6 @@ def test_token_fallback_env(monkeypatch):
     assert s.env_token == "abc" and s.base_url == ""  # no built-in default URL
 
 
-def test_windows_registry_fallback(monkeypatch):
-    import sys
-    import types
-    from contextlib import contextmanager
-
-    fake = types.ModuleType("winreg")
-    fake.HKEY_CURRENT_USER = object()
-
-    @contextmanager
-    def open_key(root, sub):
-        assert sub == "Environment"
-        yield "key"
-
-    def query(key, name):
-        if name == "BITBUCKET_PAT":
-            return ("from-registry", 1)
-        raise OSError
-
-    fake.OpenKey, fake.QueryValueEx = open_key, query
-    monkeypatch.setitem(sys.modules, "winreg", fake)
-    monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.delenv("BITBUCKET_PAT", raising=False)
-    monkeypatch.delenv("BITBUCKET_TOKEN", raising=False)
-    assert Settings.from_env().env_token == "from-registry"
-
-
 async def test_check_connection(mock):
     mock.get("/rest/api/1.0/application-properties").respond(
         json={"version": "8.19.1", "displayName": "Bitbucket"}
@@ -85,7 +59,6 @@ async def test_check_connection(mock):
     )
     out = await srv.bitbucket_check_connection()
     assert out["authenticated_as"] == "jdoe" and out["version"] == "8.19.1"
-    assert out["token_source"] == "environment variable"
     assert route.calls[0].request.headers["Authorization"] == f"Bearer {TOKEN}"
 
 
@@ -102,7 +75,7 @@ async def test_error_does_not_leak_token(mock):
     )
     with pytest.raises(BitbucketError) as exc:
         await srv.bitbucket_list_projects()
-    assert "Unauthorized" in str(exc.value) and "BITBUCKET_PAT" in str(exc.value) and TOKEN not in str(exc.value)
+    assert "Unauthorized" in str(exc.value) and "bitbucket-pat" in str(exc.value) and TOKEN not in str(exc.value)
 
 
 async def test_search_repositories_paginates(mock):
